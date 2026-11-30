@@ -1,0 +1,82 @@
+<?php
+declare(strict_types=1);
+// Public source: only hash of a randomly generated administrator access code.
+const ADMIN_HASH = "7f67c991e0c5d84f020c5dcb3bdd5e2bee60827ba54ed999f4b75bfa698aaba9";
+const PREFIX = "<?php http_response_code(404); exit; __halt_compiler(); ?>\n";
+$local = PHP_SAPI === 'cli-server';
+if (!$local && (strtolower($_SERVER['HTTP_HOST'] ?? '') !== 'apps.noto.studio' || empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off')) {http_response_code(403); exit('Use https://apps.noto.studio/portal.php');}
+header('Cache-Control: no-store, private'); header('X-Robots-Tag: noindex, nofollow'); header('X-Content-Type-Options: nosniff'); header('Referrer-Policy: no-referrer'); header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+ini_set('display_errors','0'); ini_set('session.use_strict_mode','1'); ini_set('session.use_only_cookies','1');
+session_name('NOTOPILOT'); session_set_cookie_params(['lifetime'=>0,'path'=>'/','secure'=>!$local,'httponly'=>true,'samesite'=>'Strict']); session_start();
+if (isset($_SESSION['last']) && time()-$_SESSION['last']>1800) {$_SESSION=[];session_regenerate_id(true);} $_SESSION['last']=time();
+$_SESSION['csrf'] ??= bin2hex(random_bytes(32));
+function e($s): string {return htmlspecialchars((string)$s, ENT_QUOTES|ENT_SUBSTITUTE, 'UTF-8');}
+function field(string $n): string {return is_string($_POST[$n]??null)?trim($_POST[$n]):'';}
+function fail(string $m,int $c=400): never {http_response_code($c);exit($m);}
+function token(int $n=24): string {return strtoupper(bin2hex(random_bytes($n)));}
+function fresh(): array {return ['clients'=>[], 'licenses'=>[], 'orders'=>[], 'products'=>['snap'=>99,'sync'=>199,'zip'=>29,'pdf'=>129,'cad'=>299,'project'=>null]];}
+function store(callable $fn, bool $write=false): mixed {
+    // Test records only. PHP guard in every data file; no plaintext or personal information in public repo.
+    $dir=__DIR__.'/.noto-pilot';
+    if(!is_dir($dir) && !@mkdir($dir,0700) && !is_dir($dir)) throw new RuntimeException('Storage unavailable');
+    if(is_link($dir)) throw new RuntimeException('Storage unavailable');
+    $deny=$dir.'/.htaccess'; if(!is_file($deny) && @file_put_contents($deny,"Require all denied\nOptions -Indexes\n",LOCK_EX)===false) throw new RuntimeException('Storage unavailable');
+    $lock=fopen($dir.'/lock.php','c+'); if(!$lock) throw new RuntimeException('Storage unavailable');
+    if(!flock($lock,LOCK_EX)){fclose($lock);throw new RuntimeException('Storage unavailable');}
+    try {
+        $file=$dir.'/records.php'; $d=fresh();
+        if(is_file($file)){$raw=file_get_contents($file);if($raw===false||!str_starts_with($raw,PREFIX))throw new RuntimeException('Invalid storage');$d=json_decode(substr($raw,strlen(PREFIX)),true,512,JSON_THROW_ON_ERROR);}
+        $out=$fn($d);
+        if($write){$tmp=$dir.'/tmp-'.bin2hex(random_bytes(10)).'.php';$payload=PREFIX.json_encode($d,JSON_THROW_ON_ERROR);if(file_put_contents($tmp,$payload,LOCK_EX)!==strlen($payload)||!chmod($tmp,0600)||!rename($tmp,$file)){@unlink($tmp);throw new RuntimeException('Write failed');}}
+        return $out;
+    } finally {flock($lock,LOCK_UN);fclose($lock);}
+}
+function issue(array &$d,string $client): string {
+    if(!isset($d['clients'][$client])) throw new DomainException('Unknown test account.');
+    foreach($d['licenses'] as $l)if($l['client']===$client && $l['status']==='active')return $l['key'];
+    if(count($d['licenses'])>=500)throw new DomainException('Pilot limit reached.');
+    $key='NOTO-TEST-ZIP-'.token(20);$id=token(8);$order=token(8);$now=gmdate('Y-m-d H:i:s').' UTC';
+    $d['licenses'][$id]=['key'=>$key,'client'=>$client,'status'=>'active','created'=>$now,'order'=>$order];
+    $d['orders'][$order]=['client'=>$client,'created'=>$now,'product'=>'zip','amount'=>0,'source'=>'pilot']; return $key;
+}
+function csrf(): string {return '<input type="hidden" name="csrf" value="'.e($_SESSION['csrf']).'">';}
+function form(string $a): string {return '<form method="post">'.csrf().'<input type="hidden" name="action" value="'.e($a).'">';}
+function redirect(bool $admin=false): never {header('Location: portal.php'.($admin?'?admin=1':''),true,303);exit;}
+$adminPage=isset($_GET['admin']);$role=$_SESSION['role']??'';$client=$_SESSION['client']??'';
+try {
+    // Public catalog: only explicitly allowed fields, no client records.
+    if(isset($_GET['catalog'])){header('Content-Type: application/json');echo json_encode(store(fn($d)=>$d['products']));exit;}
+    // Application verification prototype: no account information, no payment or device activation.
+    if(isset($_GET['verify'])){if($_SERVER['REQUEST_METHOD']!=='POST')fail('POST required',405);$key=field('key');$valid=false;if(preg_match('/^NOTO-TEST-ZIP-[A-F0-9]{40}$/D',$key))$valid=store(function($d)use($key){foreach($d['licenses'] as $l)if(hash_equals($l['key'],$key))return $l['status']==='active';return false;});header('Content-Type: application/json');echo json_encode(['valid'=>$valid,'environment'=>'test','product'=>'zip']);exit;}
+    if($_SERVER['REQUEST_METHOD']==='POST'){
+        if(!hash_equals($_SESSION['csrf'],field('csrf')))fail('Invalid form token',403);
+        $a=field('action');
+        if($a==='logout'){$_SESSION=[];session_regenerate_id(true);redirect($adminPage);}
+        if($a==='login'){
+            $code=field('code');if(strlen($code)>200)fail('Invalid access code',403);
+            $digest=hash('sha256',$code);$who='';
+            if(hash_equals(ADMIN_HASH,$digest))$who='admin';
+            elseif(!$adminPage)$who=store(function($d)use($digest){foreach($d['clients'] as $id=>$v)if(hash_equals($v['hash'],$digest))return $id;return '';});
+            if($who===''){usleep(300000);throw new DomainException('Invalid access code.');}
+            session_regenerate_id(true);$_SESSION=['role'=>$who==='admin'?'admin':'client','client'=>$who,'csrf'=>bin2hex(random_bytes(32)),'last'=>time()];redirect($who==='admin');
+        }
+        if($role==='admin'){
+            if($a==='create'){ $name=field('alias');if(!preg_match('/^[A-Za-z0-9_-]{1,32}$/D',$name))throw new DomainException('Use a fictional alias (letters, digits, underscore or dash).');$code='TEST-'.token();store(function(&$d)use($name,$code){if(count($d['clients'])>=100)throw new DomainException('Pilot account limit reached.');if(isset($d['clients'][$name]))throw new DomainException('Alias already exists.');$d['clients'][$name]=['hash'=>hash('sha256',$code)];},true);$_SESSION['flash']='Client '.$name.' access code (shown once): '.$code;redirect(true);}
+            if($a==='issue'){ $key=store(function(&$d){return issue($d,field('client'));},true);$_SESSION['flash']='Test license issued: '.$key;redirect(true);}
+            if($a==='revoke'){store(function(&$d){$id=field('id');if(!isset($d['licenses'][$id]))throw new DomainException('Unknown license.');$d['licenses'][$id]['status']='revoked';},true);redirect(true);}
+            if($a==='price'){store(function(&$d){$p=field('product');$v=field('price');if(!array_key_exists($p,$d['products'])||($v!==''&&!preg_match('/^[0-9]{1,5}$/D',$v)))throw new DomainException('Invalid example price.');$d['products'][$p]=$v===''?null:(int)$v;},true);redirect(true);}
+        }
+        if($role==='client'&&$a==='claim'){store(function(&$d)use($client){return issue($d,$client);},true);redirect();}
+        fail('Not authorized',403);
+    }
+    $data=$role!==''?store(fn($d)=>$d):fresh();$error='';
+} catch(DomainException $ex){$error=$ex->getMessage();$data=$role!==''?store(fn($d)=>$d):fresh();}catch(Throwable $ex){error_log('NOTO pilot storage error: '.$ex->getMessage());fail('Pilot storage unavailable. No data was intentionally published. Contact administrator.',503);}
+$flash=$_SESSION['flash']??'';unset($_SESSION['flash']);
+?>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>noto.<?= $adminPage?'admin':'account' ?>. — private pilot</title><style>
+:root{--ink:#191919;--muted:#666;--line:#e4e4e4;--orange:#ff7900}*{box-sizing:border-box}body{margin:0;background:#f6f6f5;color:var(--ink);font:15px/1.5 Inter,Arial,sans-serif}a{color:inherit}header{background:#fff;border-bottom:1px solid var(--line);padding:24px max(5vw,20px);display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}main{max-width:1120px;margin:40px auto;padding:0 20px}.brand{font-size:30px;font-weight:900;letter-spacing:-.07em;text-decoration:none}.dot{display:inline-block;width:.165em;height:.165em;margin:0 .035em 0 .025em;vertical-align:baseline;background:var(--orange)}h1{font-size:clamp(38px,6vw,65px);letter-spacing:-.07em;line-height:1.05;margin:12px 0 24px}h2{font-size:25px;letter-spacing:-.04em;margin:0 0 15px}p{color:var(--muted)}.notice{border-left:3px solid var(--orange);padding:10px 16px;background:white;margin:20px 0}.card{background:white;border:1px solid var(--line);border-radius:16px;padding:24px;margin:18px 0;overflow-wrap:anywhere}.login{max-width:520px;margin:35px auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}.grid .card{margin:0}.num{font-size:35px;font-weight:800}label{display:block;font-weight:650;margin-bottom:5px}input,select{width:100%;border:1px solid #ccc;border-radius:8px;padding:12px;font:inherit;margin-bottom:12px}button,.button{background:var(--ink);color:white;border:0;border-radius:99px;padding:11px 18px;font:650 13px Inter,Arial,sans-serif;cursor:pointer;text-decoration:none;display:inline-block}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--orange);outline-offset:3px}form.inline{display:inline}header form{margin:0}table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid var(--line);padding:12px 8px;text-align:left;vertical-align:top}.scroll{overflow-x:auto}code{font:13px monospace;overflow-wrap:anywhere}.muted{color:var(--muted);font-size:13px}.err{color:#a12727}.ok{color:#19744a}.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.row form{margin:0}.compact{max-width:340px}footer{padding:24px;color:var(--muted);text-align:center;font-size:12px}.nav{display:flex;gap:15px;align-items:center;flex-wrap:wrap}@media(max-width:600px){main{margin:22px auto}.card{padding:16px}header{padding:16px}.brand{font-size:26px}}
+</style></head><body><header><a class="brand" href="index.html">noto<span class="dot"></span><?= $adminPage?'admin':'account' ?><span class="dot"></span></a><div class="nav"><a href="index.html">products.</a><?php if($role==='admin'): ?><a href="portal.php?admin=1">admin.</a><?php endif; ?><?php if($role!==''): ?><?= form('logout') ?><button>Sign out</button></form><?php endif; ?></div></header><main><div class="notice">Private test environment · no payment · fictional test accounts only · no email delivery</div>
+<?php if($error): ?><p class="err" role="alert"><?=e($error)?></p><?php endif; ?><?php if($flash): ?><div class="card" role="status"><code><?=e($flash)?></code><p>Keep this code private. Do not upload it to GitHub.</p></div><?php endif; ?>
+<?php if($role===''||($adminPage&&$role!=='admin')): ?><section class="card login"><h1><?= $adminPage?'admin':'account' ?><span class="dot"></span></h1><p>Enter your private pilot access code. Public registration is disabled.</p><?=form('login')?><label for="code">Access code</label><input id="code" name="code" type="password" required maxlength="200" autocomplete="current-password"><button>Sign in</button></form></section>
+<?php elseif($role==='admin'): ?><h1>dashboard<span class="dot"></span></h1><div class="grid"><div class="card">Test accounts<div class="num"><?=count($data['clients'])?></div></div><div class="card">Active licenses<div class="num"><?=count(array_filter($data['licenses'],fn($l)=>$l['status']==='active'))?></div></div><div class="card">Test orders<div class="num"><?=count($data['orders'])?></div></div></div><div class="grid"><section class="card"><h2>customers<span class="dot"></span></h2><?=form('create')?><label>Fictional test alias</label><input name="alias" placeholder="tester01" required maxlength="32" pattern="[A-Za-z0-9_-]+"><button>Create test account</button></form></section><section class="card"><h2>issue license<span class="dot"></span></h2><p>noto.zip. · test only · no charge</p><?=form('issue')?><label>Test account</label><select name="client" required><?php foreach($data['clients'] as $id=>$c): ?><option><?=e($id)?></option><?php endforeach; ?></select><button <?=empty($data['clients'])?'disabled':''?>>Issue test license</button></form></section></div><section class="card"><h2>products<span class="dot"></span></h2><p>Example catalog prices in PLN. Changes are published to the public catalog; no checkout takes money.</p><div class="scroll"><table><tr><th>Product</th><th>Example price</th><th>License pilot</th></tr><?php foreach($data['products'] as $id=>$price): ?><tr><td>noto.<?=e($id)?>.</td><td><?=form('price')?><input type="hidden" name="product" value="<?=e($id)?>"><div class="row"><input style="width:110px;margin:0" name="price" value="<?=e($price??'')?>" placeholder="TBA" pattern="[0-9]{0,5}"><button>Save</button></div></form></td><td><?=$id==='zip'?'Enabled':'Not yet'?></td></tr><?php endforeach; ?></table></div></section><section class="card"><h2>licenses<span class="dot"></span></h2><div class="scroll"><table><tr><th>Account</th><th>License</th><th>Status</th><th>Action</th></tr><?php foreach($data['licenses'] as $id=>$l): ?><tr><td><?=e($l['client'])?></td><td><code><?=e($l['key'])?></code><div class="muted"><?=e($l['created'])?></div></td><td><?=e($l['status'])?></td><td><?php if($l['status']==='active'): ?><?=form('revoke')?><input type="hidden" name="id" value="<?=e($id)?>"><button>Revoke</button></form><?php endif; ?></td></tr><?php endforeach; ?></table></div></section><section class="card"><h2>orders<span class="dot"></span></h2><div class="scroll"><table><tr><th>Reference</th><th>Account</th><th>Product</th><th>Amount</th><th>Created</th></tr><?php foreach($data['orders'] as $id=>$o): ?><tr><td><?=e($id)?></td><td><?=e($o['client'])?></td><td>noto.zip.</td><td>0 PLN · test</td><td><?=e($o['created'])?></td></tr><?php endforeach; ?></table></div></section>
+<?php elseif($role==='client'): ?><h1>account<span class="dot"></span></h1><p>Test account: <?=e($client)?></p><section class="card"><h2>noto.zip<span class="dot"></span></h2><p>Request a server-issued test license. No payment, no installer connected yet.</p><?=form('claim')?><button>Get test license — free</button></form></section><section class="card"><h2>licenses<span class="dot"></span></h2><?php foreach($data['licenses'] as $l): if($l['client']!==$client)continue; ?><div class="notice"><b>noto.zip. · <?=e($l['status'])?></b><p><code><?=e($l['key'])?></code></p><small><?=e($l['created'])?> · not yet accepted by the desktop app</small></div><?php endforeach; ?></section><section class="card"><h2>orders<span class="dot"></span></h2><?php foreach($data['orders'] as $id=>$o): if($o['client']!==$client)continue; ?><p><?=e($id)?> · noto.zip. · 0 PLN · test · <?=e($o['created'])?></p><?php endforeach; ?></section><?php endif; ?></main><footer>NOTO.STUDIO · private pilot 0.4.0</footer></body></html>
