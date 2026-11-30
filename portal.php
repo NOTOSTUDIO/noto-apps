@@ -5,7 +5,7 @@ const ADMIN_HASH = "7f67c991e0c5d84f020c5dcb3bdd5e2bee60827ba54ed999f4b75bfa698a
 const PREFIX = "<?php http_response_code(404); exit; __halt_compiler(); ?>\n";
 $local = PHP_SAPI === 'cli-server';
 if (!$local && (strtolower($_SERVER['HTTP_HOST'] ?? '') !== 'apps.noto.studio' || empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off')) {http_response_code(403); exit('Use https://apps.noto.studio/portal.php');}
-header('Cache-Control: no-store, private'); header('X-Robots-Tag: noindex, nofollow'); header('X-Content-Type-Options: nosniff'); header('Referrer-Policy: no-referrer'); header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+header('Cache-Control: no-store, private'); header('X-Robots-Tag: noindex, nofollow'); header('X-Content-Type-Options: nosniff'); header('Referrer-Policy: no-referrer'); header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
 ini_set('display_errors','0'); ini_set('session.use_strict_mode','1'); ini_set('session.use_only_cookies','1');
 session_name('NOTOPILOT'); session_set_cookie_params(['lifetime'=>0,'path'=>'/','secure'=>!$local,'httponly'=>true,'samesite'=>'Strict']); session_start();
 if (isset($_SESSION['last']) && time()-$_SESSION['last']>1800) {$_SESSION=[];session_regenerate_id(true);} $_SESSION['last']=time();
@@ -39,11 +39,69 @@ function issue(array &$d,string $client): string {
     $d['licenses'][$id]=['key'=>$key,'client'=>$client,'status'=>'active','created'=>$now,'order'=>$order];
     $d['orders'][$order]=['client'=>$client,'created'=>$now,'product'=>'zip','amount'=>0,'source'=>'pilot']; return $key;
 }
+
+function initSigner(array &$d): void {
+    if(isset($d['signer'])) { if(!isset($d['signer']['private'],$d['signer']['public'])) throw new RuntimeException('Invalid signer'); return; }
+    $k=openssl_pkey_new(['private_key_bits'=>2048,'private_key_type'=>OPENSSL_KEYTYPE_RSA]);
+    if(!$k || !openssl_pkey_export($k,$private)) throw new RuntimeException('Signer initialization failed');
+    $details=openssl_pkey_get_details($k); if(!$details || !isset($details['key'])) throw new RuntimeException('Signer initialization failed');
+    $d['signer']=['private'=>$private,'public'=>$details['key']];
+}
+function jsonOut(array $data,int $status=200): never {http_response_code($status);header('Content-Type: application/json');echo json_encode($data,JSON_THROW_ON_ERROR);exit;}
+function makeReceipt(array $d,string $id,string $device): array {
+    $l=$d['licenses'][$id]; $a=$l['devices'][$device];
+    $claims=['productId'=>'zip','deviceId'=>$device,'licenseId'=>$id,'activationId'=>$a['id'],'email'=>$l['client'],'keySuffix'=>substr($l['key'],-4),'kind'=>'lifetime','devicesUsed'=>count($l['devices']),'deviceLimit'=>2,'validUntilUtc'=>gmdate('Y-m-d\TH:i:s\Z',time()+86400)];
+    $payload=json_encode($claims,JSON_THROW_ON_ERROR);if(!openssl_sign($payload,$sig,$d['signer']['private'],OPENSSL_ALGO_SHA256))throw new RuntimeException('Signing failed');
+    return ['payload'=>base64_encode($payload),'signature'=>base64_encode($sig)];
+}
+function decodeReceipt(array $d,mixed $receipt,string $device): array {
+    if(!is_array($receipt)||!is_string($receipt['payload']??null)||!is_string($receipt['signature']??null)||!isset($d['signer']))throw new DomainException('Invalid receipt');
+    $payload=base64_decode($receipt['payload'],true);$sig=base64_decode($receipt['signature'],true);
+    if($payload===false||$sig===false||openssl_verify($payload,$sig,$d['signer']['public'],OPENSSL_ALGO_SHA256)!==1)throw new DomainException('Invalid receipt');
+    $c=json_decode($payload,true); if(!is_array($c)||($c['productId']??'')!=='zip'||($c['deviceId']??'')!==$device||!is_string($c['licenseId']??null)||!is_string($c['activationId']??null))throw new DomainException('Invalid receipt');
+    return $c;
+}
+function licenseApi(string $action): never {
+    if($action==='public-key'){
+        $pub=store(fn($d)=>$d['signer']['public']??null);
+        if(!$pub)jsonOut(['error'=>'Signer not initialized by admin'],503);
+        header('Content-Type: application/x-pem-file');header('Content-Disposition: attachment; filename="license-public.pem"');echo $pub;exit;
+    }
+    if(!in_array($action,['activate','refresh','deactivate'],true))jsonOut(['error'=>'Unknown endpoint'],404);
+    if($_SERVER['REQUEST_METHOD']!=='POST')jsonOut(['error'=>'POST required'],405);
+    if(!str_starts_with(strtolower($_SERVER['CONTENT_TYPE']??''),'application/json'))jsonOut(['error'=>'JSON required'],415);
+    $raw=file_get_contents('php://input',false,null,0,16385);if($raw===false||strlen($raw)>16384)jsonOut(['error'=>'Invalid request'],400);
+    $r=json_decode($raw,true);if(!is_array($r)||($r['productId']??'')!=='zip'||!is_string($r['deviceId']??null)||!preg_match('/^[a-f0-9]{32}$/D',$r['deviceId']))jsonOut(['error'=>'Invalid request'],400);
+    $device=$r['deviceId'];
+    try{$result=store(function(&$d)use($action,$r,$device){
+        if($action==='activate'){
+            $key=$r['licenseKey']??null;if(!is_string($key)||!preg_match('/^NOTO-TEST-ZIP-[A-F0-9]{40}$/D',$key))throw new DomainException('Invalid test license');
+            $id=null;foreach($d['licenses'] as $i=>$l){if(hash_equals($l['key'],$key)){$id=$i;break;}}
+            if($id===null||$d['licenses'][$id]['status']!=='active')throw new DomainException('License not active');
+            if(!isset($d['signer']))throw new RuntimeException('Signer not initialized');
+            $l=&$d['licenses'][$id];$l['devices']??=[];
+            if(!isset($l['devices'][$device])){if(count($l['devices'])>=2)throw new DomainException('Device limit reached');$l['devices'][$device]=['id'=>token(16),'created'=>gmdate('c')];}
+            $l['devices'][$device]['last']=gmdate('c');return makeReceipt($d,$id,$device);
+        }
+        $c=decodeReceipt($d,$r['receipt']??null,$device);$id=$c['licenseId'];
+        if(!isset($d['licenses'][$id]))throw new DomainException('License not active');
+        $l=&$d['licenses'][$id];$a=$l['devices'][$device]??null;
+        if($action==='deactivate'){
+            if($a&&hash_equals($a['id'],$c['activationId']))unset($l['devices'][$device]);
+            elseif($a)throw new DomainException('Activation mismatch');
+            return ['released'=>true];
+        }
+        if($l['status']!=='active'||!$a||!hash_equals($a['id'],$c['activationId']))throw new DomainException('Activation not active');
+        $l['devices'][$device]['last']=gmdate('c');return makeReceipt($d,$id,$device);
+    },true);jsonOut($result);}catch(DomainException $ex){jsonOut(['error'=>$ex->getMessage()],403);}
+}
+
 function csrf(): string {return '<input type="hidden" name="csrf" value="'.e($_SESSION['csrf']).'">';}
 function form(string $a): string {return '<form method="post">'.csrf().'<input type="hidden" name="action" value="'.e($a).'">';}
 function redirect(bool $admin=false): never {header('Location: portal.php'.($admin?'?admin=1':''),true,303);exit;}
 $adminPage=isset($_GET['admin']);$role=$_SESSION['role']??'';$client=$_SESSION['client']??'';
 try {
+    if(isset($_GET['license-api'])){session_write_close();licenseApi(is_string($_GET['license-api'])?$_GET['license-api']:'');}
     // Public catalog: only explicitly allowed fields, no client records.
     if(isset($_GET['catalog'])){header('Content-Type: application/json');echo json_encode(store(fn($d)=>$d['products']));exit;}
     // Application verification prototype: no account information, no payment or device activation.
@@ -61,6 +119,8 @@ try {
             session_regenerate_id(true);$_SESSION=['role'=>$who==='admin'?'admin':'client','client'=>$who,'csrf'=>bin2hex(random_bytes(32)),'last'=>time()];redirect($who==='admin');
         }
         if($role==='admin'){
+            if($a==='signer'){store(function(&$d){initSigner($d);},true);redirect(true);}
+            if($a==='release-device'){store(function(&$d){$id=field('id');$dev=field('device');if(isset($d['licenses'][$id]['devices'][$dev]))unset($d['licenses'][$id]['devices'][$dev]);},true);redirect(true);}
             if($a==='create'){ $name=field('alias');if(!preg_match('/^[A-Za-z0-9_-]{1,32}$/D',$name))throw new DomainException('Use a fictional alias (letters, digits, underscore or dash).');$code='TEST-'.token();store(function(&$d)use($name,$code){if(count($d['clients'])>=100)throw new DomainException('Pilot account limit reached.');if(isset($d['clients'][$name]))throw new DomainException('Alias already exists.');$d['clients'][$name]=['hash'=>hash('sha256',$code)];},true);$_SESSION['flash']='Client '.$name.' access code (shown once): '.$code;redirect(true);}
             if($a==='issue'){ $key=store(function(&$d){return issue($d,field('client'));},true);$_SESSION['flash']='Test license issued: '.$key;redirect(true);}
             if($a==='revoke'){store(function(&$d){$id=field('id');if(!isset($d['licenses'][$id]))throw new DomainException('Unknown license.');$d['licenses'][$id]['status']='revoked';},true);redirect(true);}
@@ -83,5 +143,5 @@ button,input,select,textarea,option,optgroup,code,kbd,samp,pre{font-family:var(-
 </style></head><body><header><a class="brand" href="index.html">noto<span class="dot"></span><?= $adminPage?'admin':'account' ?><span class="dot"></span></a><div class="nav"><a href="index.html">products.</a><?php if($role==='admin'): ?><a href="portal.php?admin=1">admin.</a><?php endif; ?><?php if($role!==''): ?><?= form('logout') ?><button>Sign out</button></form><?php endif; ?></div></header><main><div class="notice">Private test environment · no payment · fictional test accounts only · no email delivery</div>
 <?php if($error): ?><p class="err" role="alert"><?=e($error)?></p><?php endif; ?><?php if($flash): ?><div class="card" role="status"><code><?=e($flash)?></code><p>Keep this code private. Do not upload it to GitHub.</p></div><?php endif; ?>
 <?php if($role===''||($adminPage&&$role!=='admin')): ?><section class="card login"><h1><?= $adminPage?'admin':'account' ?><span class="dot"></span></h1><p>Enter your private pilot access code. Public registration is disabled.</p><?=form('login')?><label for="code">Access code</label><input id="code" name="code" type="password" required maxlength="200" autocomplete="current-password"><button>Sign in</button></form></section>
-<?php elseif($role==='admin'): ?><h1>dashboard<span class="dot"></span></h1><div class="grid"><div class="card">Test accounts<div class="num"><?=count($data['clients'])?></div></div><div class="card">Active licenses<div class="num"><?=count(array_filter($data['licenses'],fn($l)=>$l['status']==='active'))?></div></div><div class="card">Test orders<div class="num"><?=count($data['orders'])?></div></div></div><div class="grid"><section class="card"><h2>customers<span class="dot"></span></h2><?=form('create')?><label>Fictional test alias</label><input name="alias" placeholder="tester01" required maxlength="32" pattern="[A-Za-z0-9_-]+"><button>Create test account</button></form></section><section class="card"><h2>issue license<span class="dot"></span></h2><p>noto.zip. · test only · no charge</p><?=form('issue')?><label>Test account</label><select name="client" required><?php foreach($data['clients'] as $id=>$c): ?><option><?=e($id)?></option><?php endforeach; ?></select><button <?=empty($data['clients'])?'disabled':''?>>Issue test license</button></form></section></div><section class="card"><h2>products<span class="dot"></span></h2><p>Example catalog prices in PLN. Changes are published to the public catalog; no checkout takes money.</p><div class="scroll"><table><tr><th>Product</th><th>Example price</th><th>License pilot</th></tr><?php foreach($data['products'] as $id=>$price): ?><tr><td>noto.<?=e($id)?>.</td><td><?=form('price')?><input type="hidden" name="product" value="<?=e($id)?>"><div class="row"><input style="width:110px;margin:0" name="price" value="<?=e($price??'')?>" placeholder="TBA" pattern="[0-9]{0,5}"><button>Save</button></div></form></td><td><?=$id==='zip'?'Enabled':'Not yet'?></td></tr><?php endforeach; ?></table></div></section><section class="card"><h2>licenses<span class="dot"></span></h2><div class="scroll"><table><tr><th>Account</th><th>License</th><th>Status</th><th>Action</th></tr><?php foreach($data['licenses'] as $id=>$l): ?><tr><td><?=e($l['client'])?></td><td><code><?=e($l['key'])?></code><div class="muted"><?=e($l['created'])?></div></td><td><?=e($l['status'])?></td><td><?php if($l['status']==='active'): ?><?=form('revoke')?><input type="hidden" name="id" value="<?=e($id)?>"><button>Revoke</button></form><?php endif; ?></td></tr><?php endforeach; ?></table></div></section><section class="card"><h2>orders<span class="dot"></span></h2><div class="scroll"><table><tr><th>Reference</th><th>Account</th><th>Product</th><th>Amount</th><th>Created</th></tr><?php foreach($data['orders'] as $id=>$o): ?><tr><td><?=e($id)?></td><td><?=e($o['client'])?></td><td>noto.zip.</td><td>0 PLN · test</td><td><?=e($o['created'])?></td></tr><?php endforeach; ?></table></div></section>
-<?php elseif($role==='client'): ?><h1>account<span class="dot"></span></h1><p>Test account: <?=e($client)?></p><section class="card"><h2>noto.zip<span class="dot"></span></h2><p>Request a server-issued test license. No payment, no installer connected yet.</p><?=form('claim')?><button>Get test license — free</button></form></section><section class="card"><h2>licenses<span class="dot"></span></h2><?php foreach($data['licenses'] as $l): if($l['client']!==$client)continue; ?><div class="notice"><b>noto.zip. · <?=e($l['status'])?></b><p><code><?=e($l['key'])?></code></p><small><?=e($l['created'])?> · not yet accepted by the desktop app</small></div><?php endforeach; ?></section><section class="card"><h2>orders<span class="dot"></span></h2><?php foreach($data['orders'] as $id=>$o): if($o['client']!==$client)continue; ?><p><?=e($id)?> · noto.zip. · 0 PLN · test · <?=e($o['created'])?></p><?php endforeach; ?></section><?php endif; ?></main><footer>NOTO.STUDIO · private pilot 0.4.1</footer></body></html>
+<?php elseif($role==='admin'): ?><h1>dashboard<span class="dot"></span></h1><section class="card"><h2>activation service<span class="dot"></span></h2><?php if(isset($data['signer'])): ?><p>RSA signing ready · 2 devices per test license · confirmations expire after 24 hours.</p><a class="button" href="portal.php?license-api=public-key">Download public key</a><?php else: ?><p>Initialize the server signing key once before building the Windows test app.</p><?=form('signer')?><button>Initialize activation service</button></form><?php endif; ?></section><div class="grid"><div class="card">Test accounts<div class="num"><?=count($data['clients'])?></div></div><div class="card">Active licenses<div class="num"><?=count(array_filter($data['licenses'],fn($l)=>$l['status']==='active'))?></div></div><div class="card">Test orders<div class="num"><?=count($data['orders'])?></div></div></div><div class="grid"><section class="card"><h2>customers<span class="dot"></span></h2><?=form('create')?><label>Fictional test alias</label><input name="alias" placeholder="tester01" required maxlength="32" pattern="[A-Za-z0-9_-]+"><button>Create test account</button></form></section><section class="card"><h2>issue license<span class="dot"></span></h2><p>noto.zip. · test only · no charge</p><?=form('issue')?><label>Test account</label><select name="client" required><?php foreach($data['clients'] as $id=>$c): ?><option><?=e($id)?></option><?php endforeach; ?></select><button <?=empty($data['clients'])?'disabled':''?>>Issue test license</button></form></section></div><section class="card"><h2>products<span class="dot"></span></h2><p>Example catalog prices in PLN. Changes are published to the public catalog; no checkout takes money.</p><div class="scroll"><table><tr><th>Product</th><th>Example price</th><th>License pilot</th></tr><?php foreach($data['products'] as $id=>$price): ?><tr><td>noto.<?=e($id)?>.</td><td><?=form('price')?><input type="hidden" name="product" value="<?=e($id)?>"><div class="row"><input style="width:110px;margin:0" name="price" value="<?=e($price??'')?>" placeholder="TBA" pattern="[0-9]{0,5}"><button>Save</button></div></form></td><td><?=$id==='zip'?'Enabled':'Not yet'?></td></tr><?php endforeach; ?></table></div></section><section class="card"><h2>licenses<span class="dot"></span></h2><div class="scroll"><table><tr><th>Account</th><th>License</th><th>Status</th><th>Devices</th><th>Action</th></tr><?php foreach($data['licenses'] as $id=>$l): ?><tr><td><?=e($l['client'])?></td><td><code><?=e($l['key'])?></code><div class="muted"><?=e($l['created'])?></div></td><td><?=e($l['status'])?></td><td><?=count($l['devices']??[])?> / 2<?php foreach($l['devices']??[] as $dev=>$activation): ?><div class="muted"><?=e(substr($dev,-8))?> · <?=e($activation['last']??'')?></div><?=form('release-device')?><input type="hidden" name="id" value="<?=e($id)?>"><input type="hidden" name="device" value="<?=e($dev)?>"><button>Release device</button></form><?php endforeach; ?></td><td><?php if($l['status']==='active'): ?><?=form('revoke')?><input type="hidden" name="id" value="<?=e($id)?>"><button>Revoke</button></form><?php endif; ?></td></tr><?php endforeach; ?></table></div></section><section class="card"><h2>orders<span class="dot"></span></h2><div class="scroll"><table><tr><th>Reference</th><th>Account</th><th>Product</th><th>Amount</th><th>Created</th></tr><?php foreach($data['orders'] as $id=>$o): ?><tr><td><?=e($id)?></td><td><?=e($o['client'])?></td><td>noto.zip.</td><td>0 PLN · test</td><td><?=e($o['created'])?></td></tr><?php endforeach; ?></table></div></section>
+<?php elseif($role==='client'): ?><h1>account<span class="dot"></span></h1><p>Test account: <?=e($client)?></p><section class="card"><h2>noto.zip<span class="dot"></span></h2><p>Request a server-issued test license. No payment. Use this key in the Windows pilot build; installer not published.</p><?=form('claim')?><button>Get test license — free</button></form></section><section class="card"><h2>licenses<span class="dot"></span></h2><?php foreach($data['licenses'] as $l): if($l['client']!==$client)continue; ?><div class="notice"><b>noto.zip. · <?=e($l['status'])?></b><p><code><?=e($l['key'])?></code></p><small><?=e($l['created'])?> · <?=count($l['devices']??[])?> / 2 devices · pilot</small></div><?php endforeach; ?></section><section class="card"><h2>orders<span class="dot"></span></h2><?php foreach($data['orders'] as $id=>$o): if($o['client']!==$client)continue; ?><p><?=e($id)?> · noto.zip. · 0 PLN · test · <?=e($o['created'])?></p><?php endforeach; ?></section><?php endif; ?></main><footer>NOTO.STUDIO · private pilot 0.5.0</footer></body></html>
