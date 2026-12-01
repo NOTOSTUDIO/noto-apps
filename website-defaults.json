@@ -1,0 +1,128 @@
+{
+  "home": {
+    "eyebrow": "Software for everyday work",
+    "headline1": "Less work",
+    "headline2": "More design",
+    "description": "A collection of simple digital tools designed to make the everyday workflow a little easier.",
+    "catalog": "Six tools. One ecosystem.",
+    "about1": "Simple tools",
+    "about2": "For everyday work",
+    "about": "noto.apps. is an independent family of digital tools for everyday work. This preview demonstrates the future store; features, platforms, release dates and prices are subject to change.",
+    "footer": "© 2026 NOTO.STUDIO",
+    "seo": "NOTO.APPS — development preview of digital tools for everyday work.",
+    "order": [
+      "snap",
+      "sync",
+      "zip",
+      "pdf",
+      "cad",
+      "project"
+    ],
+    "modules": []
+  },
+  "snap": {
+    "description": "Screenshot capture & image annotation.",
+    "detail": "Capture, annotate and share screenshots in a clean, focused editing environment.",
+    "seo": "Capture, annotate and share screenshots in a clean, focused editing environment.",
+    "modules": [
+      {
+        "type": "original-gallery",
+        "title": "",
+        "text": "",
+        "items": "",
+        "a": "",
+        "b": "",
+        "url": ""
+      },
+      {
+        "type": "features",
+        "title": "",
+        "text": "",
+        "items": "Capture | Area, window and screen capture.\nAnnotate | Arrows, shapes, text and numbered comments.\nEdit | Crop, highlight and organize visual notes.\nReuse | Tool presets and watermarks.",
+        "a": "",
+        "b": "",
+        "url": ""
+      }
+    ]
+  },
+  "sync": {
+    "description": "SketchUp workflow & collaboration tools.",
+    "detail": "Organize external links, coordinate models and simplify repetitive publishing tasks in SketchUp.",
+    "seo": "Organize external links, coordinate models and simplify repetitive publishing tasks in SketchUp.",
+    "modules": [
+      {
+        "type": "features",
+        "title": "",
+        "text": "",
+        "items": "Link management | Manage linked models and drawings.\nPublishing | Organize reusable export sets.\nScenes | Manage and select scenes for export.\nCollaboration | Coordinate model copies and references.",
+        "a": "",
+        "b": "",
+        "url": ""
+      }
+    ]
+  },
+  "zip": {
+    "description": "Automatic archive extraction.",
+    "detail": "Spend less time managing downloaded ZIP files with a small, focused archive utility.",
+    "seo": "Spend less time managing downloaded ZIP files with a small, focused archive utility.",
+    "modules": [
+      {
+        "type": "features",
+        "title": "",
+        "text": "",
+        "items": "Watch folders | Monitor selected folders for new archives.\nExtract | Automatically unpack ZIP archives.\nNotifications | Control extraction notifications.\nPreferences | Customize the extraction workflow.",
+        "a": "",
+        "b": "",
+        "url": ""
+      }
+    ]
+  },
+  "pdf": {
+    "description": "Smart documents & reusable templates.",
+    "detail": "A planned document workspace for reusable templates and synchronized project information.",
+    "seo": "A planned document workspace for reusable templates and synchronized project information.",
+    "modules": [
+      {
+        "type": "features",
+        "title": "",
+        "text": "",
+        "items": "Templates | Create reusable document layouts.\nVariables | Reuse project information in multiple fields.\nDocuments | Create documents from templates.\nPDF | Prepare consistent output for publication.",
+        "a": "",
+        "b": "",
+        "url": ""
+      }
+    ]
+  },
+  "cad": {
+    "description": "Architectural drawing tools.",
+    "detail": "A planned CAD environment focused on architectural drawing and everyday design workflows.",
+    "seo": "A planned CAD environment focused on architectural drawing and everyday design workflows.",
+    "modules": [
+      {
+        "type": "features",
+        "title": "",
+        "text": "",
+        "items": "Drawing | Planned 2D drafting tools.\nOrganization | Planned drawing and layer management.\nExchange | File interoperability is a development goal.\nWorkflow | A focused architectural design environment.",
+        "a": "",
+        "b": "",
+        "url": ""
+      }
+    ]
+  },
+  "project": {
+    "description": "Project management & team coordination.",
+    "detail": "A planned browser-based workspace for organizing projects and keeping everyday project information in one place.",
+    "seo": "A planned browser-based workspace for organizing projects and keeping everyday project information in one place.",
+    "modules": [
+      {
+        "type": "features",
+        "title": "",
+        "text": "",
+        "items": "Projects | Proposed central overview of active projects.\nTasks & milestones | Proposed task lists and project deadlines.\nTeam coordination | Proposed responsibilities and progress tracking.\nProject information | Proposed shared notes, links and project information.",
+        "a": "",
+        "b": "",
+        "url": ""
+      }
+    ]
+  }
+}
