@@ -1,0 +1,15 @@
+services:
+  web:
+    build: .
+    expose:
+      - "80"
+    environment:
+      NOTO_PORTAL_HOST: ${NOTO_PORTAL_HOST:?Set the exact HTTPS hostname}
+      NOTO_ADMIN_HASH: ${NOTO_ADMIN_HASH:?Set the existing administrator code hash}
+      NOTO_PILOT_DATA_DIR: /var/lib/noto-pilot
+    volumes:
+      - type: bind
+        source: ${NOTO_DATA_PATH:?Set the dedicated server data directory}
+        target: /var/lib/noto-pilot
+        bind:
+          create_host_path: false

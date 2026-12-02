@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!deploy/
+!deploy/apache.conf
+!deploy/uploads.ini
+!index.html
+!portal.php
+!website-cms.php
+!website-defaults.json
+!noto-zip-release.json
+!noto-zip-update.json
+!noto-zip-1.0.27-alpha-win-x64.zip

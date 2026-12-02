@@ -32,7 +32,7 @@ function cmsValidate(array $input,array $media): array {
  }return $out;
 }
 function cmsState(array $d): array {return $d['website']??['draft'=>cmsDefaults(),'published'=>cmsDefaults(),'media'=>[],'history'=>[],'revision'=>0,'draft_revision'=>0];}
-function cmsFile(string $id): string {return __DIR__.'/.noto-pilot/media-'.$id.'.php';}
+function cmsFile(string $id): string {return pilotDir().'/media-'.$id.'.php';}
 function cmsUpload(array &$w): void {
  $f=$_FILES['media']??null;if(!is_array($f)||($f['error']??1)!==UPLOAD_ERR_OK||!is_uploaded_file($f['tmp_name']))throw new DomainException('Upload failed.');
  $path=$f['tmp_name'];$size=filesize($path);$mime=(new finfo(FILEINFO_MIME_TYPE))->file($path);

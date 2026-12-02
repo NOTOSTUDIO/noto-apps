@@ -1,10 +1,9 @@
 <?php
 declare(strict_types=1);
 // Public source: only hash of a randomly generated administrator access code.
-const ADMIN_HASH = "7f67c991e0c5d84f020c5dcb3bdd5e2bee60827ba54ed999f4b75bfa698aaba9";
 const PREFIX = "<?php http_response_code(404); exit; __halt_compiler(); ?>\n";
 $local = PHP_SAPI === 'cli-server';
-if (!$local && (strtolower($_SERVER['HTTP_HOST'] ?? '') !== 'apps.noto.studio' || empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off')) {http_response_code(403); exit('Use https://apps.noto.studio/portal.php');}
+if (!$local && (strtolower($_SERVER['HTTP_HOST'] ?? '') !== (getenv('NOTO_PORTAL_HOST') ?: 'apps.noto.studio') || empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off')) {http_response_code(403); exit('Use https://apps.noto.studio/portal.php');}
 $uiNonce=base64_encode(random_bytes(24));
 header('Cache-Control: no-store, private'); header('X-Robots-Tag: noindex, nofollow'); header('X-Content-Type-Options: nosniff'); header('Referrer-Policy: no-referrer'); header("Content-Security-Policy: default-src 'none'; script-src 'nonce-{$uiNonce}'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
 ini_set('display_errors','0'); ini_set('session.use_strict_mode','1'); ini_set('session.use_only_cookies','1');
@@ -16,9 +15,19 @@ function field(string $n): string {return is_string($_POST[$n]??null)?trim($_POS
 function fail(string $m,int $c=400): never {http_response_code($c);exit($m);}
 function token(int $n=24): string {return strtoupper(bin2hex(random_bytes($n)));}
 function fresh(): array {return ['clients'=>[], 'licenses'=>[], 'orders'=>[], 'products'=>['snap'=>99,'sync'=>199,'zip'=>29,'pdf'=>129,'cad'=>299,'project'=>null]];}
+function pilotDir(): string {
+    $configured=getenv('NOTO_PILOT_DATA_DIR');
+    $dir=$configured && !is_link($configured) ? realpath($configured) : false;
+    $root=realpath(__DIR__);
+    if(!$dir || !is_dir($dir) || $dir===$root || str_starts_with($dir,$root.DIRECTORY_SEPARATOR))
+        throw new RuntimeException('Configure an external pilot data directory');
+    if(PHP_SAPI!=='cli-server' && !is_file($dir.'/records.php'))
+        throw new RuntimeException('Pilot records have not been restored');
+    return $dir;
+}
 function store(callable $fn, bool $write=false): mixed {
     // Test records only. PHP guard in every data file; no plaintext or personal information in public repo.
-    $dir=__DIR__.'/.noto-pilot';
+    $dir=pilotDir();
     if(!is_dir($dir) && !@mkdir($dir,0700) && !is_dir($dir)) throw new RuntimeException('Storage unavailable');
     if(is_link($dir)) throw new RuntimeException('Storage unavailable');
     $deny=$dir.'/.htaccess'; if(!is_file($deny) && @file_put_contents($deny,"Require all denied\nOptions -Indexes\n",LOCK_EX)===false) throw new RuntimeException('Storage unavailable');
@@ -114,7 +123,7 @@ function releasePublish(array &$d): void {
     if(!is_array($m)||($m['schema']??null)!==2||($m['product']??null)!=='zip'||($m['platform']??null)!=='win-x64'||($m['channel']??null)!=='alpha'||!is_string($v)||!preg_match('/^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})-alpha$/D',$v)||($m['file']??null)!=='noto-zip-'.$v.'-win-x64.zip'||!is_int($size)||$size!==filesize($packagePath)||!is_string($hash)||!preg_match('/^[a-fA-F0-9]{64}$/D',$hash)||!hash_equals(strtolower($hash),hash_file('sha256',$packagePath)))throw new DomainException('Package does not match signed manifest.');
     if(isset($d['update_highest'])&&version_compare($v,$d['update_highest'],'<='))throw new DomainException('Release version must be newer than the highest published version.');
     $d['updates']??=[];if(count($d['updates'])>=20)throw new DomainException('Pilot release limit reached.');
-    $id=strtolower($hash);$dest=__DIR__.'/.noto-pilot/update-'.$id.'.zip';
+    $id=strtolower($hash);$dest=pilotDir().'/update-'.$id.'.zip';
     if(!is_file($dest)&&!move_uploaded_file($packagePath,$dest))throw new RuntimeException('Package storage failed.');
     if(!is_file($dest)||!hash_equals($id,hash_file('sha256',$dest)))throw new RuntimeException('Package storage verification failed.');
     chmod($dest,0600);
@@ -127,7 +136,7 @@ function updateApi(string $action): never {
     if(!$r)fail('No published update',404);
     if($action==='manifest')jsonOut($r['manifest']);
     if($action!=='package'||($_GET['file']??null)!==$r['file'])fail('Release not available',404);
-    $path=__DIR__.'/.noto-pilot/update-'.$r['hash'].'.zip';
+    $path=pilotDir().'/update-'.$r['hash'].'.zip';
     if(!is_file($path)||filesize($path)!==$r['size']||!hash_equals($r['hash'],hash_file('sha256',$path)))fail('Package unavailable',503);
     header('Content-Type: application/zip');header('Content-Disposition: attachment; filename="'.$r['file'].'"');header('Content-Length: '.$r['size']);readfile($path);exit;
 }
@@ -229,7 +238,7 @@ try {
         if($a==='login'){
             $code=field('code');if(strlen($code)>200)fail('Invalid access code',403);
             $digest=hash('sha256',$code);$who='';
-            if(hash_equals(ADMIN_HASH,$digest))$who='admin';
+            if(((($hash=getenv('NOTO_ADMIN_HASH'))!==false)&&preg_match('/^[a-f0-9]{64}$/D',$hash)&&hash_equals($hash,$digest)))$who='admin';
             elseif(!$adminPage)$who=store(function($d)use($digest){foreach($d['clients'] as $id=>$v)if(hash_equals($v['hash'],$digest))return $id;return '';});
             if($who===''){usleep(300000);throw new DomainException('Invalid access code.');}
             session_regenerate_id(true);$_SESSION=['role'=>$who==='admin'?'admin':'client','client'=>$who,'csrf'=>bin2hex(random_bytes(32)),'last'=>time()];redirect($who==='admin');
