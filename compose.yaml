@@ -9,7 +9,7 @@ services:
       NOTO_PILOT_DATA_DIR: /var/lib/noto-pilot
     volumes:
       - type: bind
-        source: ${NOTO_DATA_PATH:?Set the dedicated server data directory}
+        source: /srv/noto-apps-migration/pilot
         target: /var/lib/noto-pilot
         bind:
           create_host_path: false
