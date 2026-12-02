@@ -3,7 +3,7 @@ declare(strict_types=1);
 // Public source: only hash of a randomly generated administrator access code.
 const PREFIX = "<?php http_response_code(404); exit; __halt_compiler(); ?>\n";
 $local = PHP_SAPI === 'cli-server';
-if (!$local && (strtolower($_SERVER['HTTP_HOST'] ?? '') !== (getenv('NOTO_PORTAL_HOST') ?: 'apps.noto.studio') || empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off')) {http_response_code(403); exit('Use https://apps.noto.studio/portal.php');}
+if (!$local && (strtolower($_SERVER['HTTP_HOST'] ?? '') !== (getenv('NOTO_PORTAL_HOST') ?: 'apps.noto.studio') || ((empty($_SERVER['HTTPS']) || $_SERVER['HTTPS'] === 'off') && getenv('NOTO_PROXY_HTTPS') !== '1'))) {http_response_code(403); exit('Use https://apps.noto.studio/portal.php');}
 $uiNonce=base64_encode(random_bytes(24));
 header('Cache-Control: no-store, private'); header('X-Robots-Tag: noindex, nofollow'); header('X-Content-Type-Options: nosniff'); header('Referrer-Policy: no-referrer'); header("Content-Security-Policy: default-src 'none'; script-src 'nonce-{$uiNonce}'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
 ini_set('display_errors','0'); ini_set('session.use_strict_mode','1'); ini_set('session.use_only_cookies','1');
